@@ -1,59 +1,111 @@
-# OnPush
+# On Push Sandbox
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 21.2.3.
+## Project to learn how OnPush strategy really works
 
-## Development server
+```
+Review the summary of each Project exercise and it's solution in
+./Summary.md
 
-To start a local development server, run:
-
-```bash
-ng serve
+Review my own notes on
+./SUMMARY.excalidraw
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+---
 
-## Code scaffolding
+## Angular Change Detection Strategies
 
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
+Angular has two change detection strategies:
 
-```bash
-ng generate component component-name
+### 1. `Default` (CheckAlways)
+
+Angular checks **every component in the tree** on every event (user input, timers, HTTP responses, etc.).
+It is simple but expensive for large apps — even components with no relevant data changes get checked.
+
+### 2. `OnPush`
+
+Angular **only checks a component** when one of these four triggers fires:
+
+| Trigger                                               | What happens                                                    |
+| ----------------------------------------------------- | --------------------------------------------------------------- |
+| An `@Input()` reference changes                       | The component receives a new object/array reference             |
+| An event originates inside the component              | A click, keyup, etc. fired from within the component's template |
+| An `async` pipe resolves a new value                  | An Observable or Promise delivers a new emission                |
+| `ChangeDetectorRef.markForCheck()` is called manually | You tell Angular "check me on the next cycle"                   |
+
+---
+
+## Why use OnPush?
+
+- **Performance**: Angular skips the component entirely if none of the four triggers above fired. In large trees this can eliminate most redundant checks.
+- **Predictability**: Forces a pure, immutable data-flow style — mutating objects silently breaks the UI, so bad patterns become obvious immediately.
+- **Easier to reason about**: The component re-renders only in well-defined moments, which makes debugging easier.
+
+---
+
+## When to be careful (the tricky cases)
+
+These are the exact scenarios where OnPush will **not** update the view and you need to understand why:
+
+### Case 1 — Mutating an object/array instead of replacing it
+
+```ts
+// BAD: same reference → Angular sees no change → view is NOT updated
+this.user.name = 'Alice';
+
+// GOOD: new reference → triggers OnPush check
+this.user = { ...this.user, name: 'Alice' };
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+### Case 2 — A service pushes data but the component has no `async` pipe
 
-```bash
-ng generate --help
+```ts
+// If a service Subject emits, but you subscribed manually (subscribe())
+// and just mutated a local property, OnPush won't re-render.
+this.userService.user$.subscribe((u) => {
+  this.user = u; // new ref, BUT no trigger fires → stale view
+});
+
+// Fix: call markForCheck() after assigning
+this.userService.user$.subscribe((u) => {
+  this.user = u;
+  this.cdr.markForCheck();
+});
+
+// Or better: use async pipe in the template, which handles it automatically
 ```
 
-## Building
+### Case 3 — `setTimeout` / `setInterval` modifying a property
 
-To build the project run:
+```ts
+// Runs outside Angular zone OR just mutates — OnPush won't catch it
+setTimeout(() => {
+  this.count++; // view stays stale
+}, 1000);
 
-```bash
-ng build
+// Fix: markForCheck() or use an Observable + async pipe
+setTimeout(() => {
+  this.count++;
+  this.cdr.markForCheck();
+}, 1000);
 ```
 
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
+### Case 4 — An event fires from a **parent** component, not from within
 
-## Running unit tests
+If a parent triggers something and passes new data through a shared service (not via `@Input`), the child with OnPush won't know. Only `@Input` reference changes, internal events, `async` pipe, or `markForCheck()` work.
 
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
+### Case 5 — `detectChanges()` vs `markForCheck()`
 
-```bash
-ng test
-```
+- `markForCheck()` — marks the component and its ancestors for the **next** CD cycle (safe, lazy).
+- `detectChanges()` — runs change detection **immediately** on this component and its children (synchronous, useful inside lifecycle hooks but can cause ExpressionChangedAfterItHasBeenChecked errors if misused).
 
-## Running end-to-end tests
+---
 
-For end-to-end (e2e) testing, run:
+## Exercises to observe these behaviors
 
-```bash
-ng e2e
-```
+1. **Mutation trap**: Create a component with OnPush, hold an object in a property, and mutate it on button click. See that the view does not update. Then fix it with spread/immutability.
+2. **Service stream without async pipe**: Subscribe to a Subject manually, update a property, and notice the stale view. Fix with `markForCheck()`, then refactor to `async` pipe.
+3. **setTimeout freeze**: Increment a counter inside `setTimeout`, notice the view is stuck, then add `markForCheck()` and see it update.
+4. **Parent event, no @Input**: Have a parent call a service method that the child is also subscribed to. Observe the child does not re-render. Fix with `markForCheck()` inside the subscription.
+5. **detectChanges inside ngAfterViewInit**: Call `detectChanges()` vs `markForCheck()` and observe timing and error differences.
 
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+---
